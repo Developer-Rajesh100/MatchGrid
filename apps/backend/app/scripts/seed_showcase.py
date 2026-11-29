@@ -1,17 +1,21 @@
-"""Showcase seed: four hand-built tournaments, named demo accounts, and real generated artwork.
+"""Showcase seed: ten hand-built tournaments, eight named demo accounts, and real generated artwork.
 
 What it creates (all deterministic, keyed by slug / username, so it is safe to re-run):
 
-  * Accounts: organizers `alex.organizer` (Apex Football League) and `priya.organizer` (Metro Premier Cup),
-    scorers `sam.scorer` (works Apex fixtures) and `maya.scorer` (works Metro fixtures). The existing
-    superadmin is never created, changed or printed.
-  * Apex Champions Cup 2026   - active, knockout: 2 groups of 4, all 8 advance (QF -> SF -> Final), 2 matches live.
-  * Metro Premier League 2026 - active, group stage: 2 groups of 3, mid-table, 1 match live.
-  * Winter Invitational 2025  - completed: groups + semis + final, champion crowned, full event timelines.
-  * Summer Youth Super Cup 2026 - draft: visible only to its organizer and the superadmin.
+  * Accounts: organizers `alex.organizer` (Apex Football League), `priya.organizer` (Metro Premier Cup),
+    `marcus.organizer` (Capital Sports Federation), `elena.organizer` (Emerald Coast Council), and one scorer each
+    (`sam`, `maya`, `tomas`, `lucia`, tenancy rule: a scorer belongs to one organizer). The existing superadmin is
+    never created, changed or printed.
+  * 4 completed (champion crowned): Winter Invitational 2025, Autumn Premier Shield 2025 (QF-SF-Final, final decided
+    on penalties), Coastal Federation Cup 2025, Capital City Super Trophy 2026.
+  * 2 running: Apex Champions Cup 2026 (knockout stage, 2 matches live) and Metro Premier League 2026 (group
+    stage, 1 match live).
+  * 4 upcoming: Summer Youth Super Cup, Continental Club Challenge, Emerald Coast Derby Series, National Founders Cup.
+    Rosters, group draws and future-dated fixtures, nothing played. They are stored with status "active" because the
+    platform's status enum is only draft | active | completed and drafts are hidden from the public hub.
   * Every played fixture has lineups (7 starters + bench) and chronological goal / assist / card / POTM events.
     Standings, player statistics, bracket and tournament stage come from the app's own services.
-  * Crests, jersey portraits, logos and banners are rendered with Pillow (see showcase_art.py).
+  * Crests, illustrated player portraits, logos and banners are rendered with Pillow (see showcase_art.py).
 
 Media modes (`--media`):
   inline  (default) PNG/WebP embedded as data URIs. Nothing leaves the database; no R2 needed.
@@ -22,7 +26,7 @@ clocks are re-anchored so the live matches keep ticking realistically. `--reset-
 showcase accounts and tournaments (and their R2 folders) before rebuilding.
 
 Production extras:
-  * SHOWCASE_DEMO_PASSWORD   password for the four demo accounts. REQUIRED (>= 16 chars) for production or any
+  * SHOWCASE_DEMO_PASSWORD   password for the eight demo accounts. REQUIRED (>= 16 chars) for production or any
                              remote MongoDB; the public default is only ever used against a local database.
                              It is never printed. Existing showcase accounts are re-keyed to it.
   * --reanchor-only          only moves the live matches' kick-off times (no seeding, no R2); meant for a scheduler
@@ -98,14 +102,16 @@ SQUAD_NUMBERS = [1, 3, 4, 5, 7, 8, 9, 10, 11, 14]  # ten outfield players plus t
 
 PASSWORD_ENV = "SHOWCASE_DEMO_PASSWORD"
 MIN_PASSWORD_LENGTH = 16
-PHOTOLESS_NUMBER = 14  # one squad member per tournament has no portrait, so the fallback avatar is on show
+PHOTOLESS_NUMBER = 14  # the #14 of one club in two tournaments has no portrait, so the fallback avatar is on show
 LIVE_SLOT_SECONDS = 1800  # the re-anchored live minute changes every half hour
 
 ORGANIZERS = {
     "alex": ("alex.organizer", "Apex Football League"),
     "priya": ("priya.organizer", "Metro Premier Cup"),
+    "marcus": ("marcus.organizer", "Capital Sports Federation"),
+    "elena": ("elena.organizer", "Emerald Coast Council"),
 }
-SCORERS = {"alex": "sam.scorer", "priya": "maya.scorer"}  # each scorer belongs to one organizer (tenancy rule)
+SCORERS = {"alex": "sam.scorer", "priya": "maya.scorer", "marcus": "tomas.scorer", "elena": "lucia.scorer"}  # each scorer belongs to one organizer (tenancy rule)
 
 
 @dataclass
@@ -113,7 +119,7 @@ class ShowcaseDef:
     name: str
     season: str
     owner: str  # key into ORGANIZERS
-    kind: str  # active | completed | draft
+    kind: str  # active | completed | upcoming (public, nothing played yet) | draft (private)
     stage: str  # expected stage after the seed
     desc: str
     subtitle: str
@@ -128,6 +134,9 @@ class ShowcaseDef:
     friendlies: int = 0
     extra_live: bool = False  # promote the upcoming friendly to a second live match
     cancelled_friendly: bool = False  # add a friendly that was called off
+    ended: str = ""  # completed tournaments: the date of the final (YYYY-MM-DD)
+    final_penalties: bool = False  # the final goes to a shootout
+    photoless_team: int = -1  # index of the club whose #14 has no portrait (fallback avatar), -1 for none
     variant: int = 0
     index: int = 0
 
@@ -142,7 +151,7 @@ SHOWCASE = [
         desc="8 clubs in 2 groups of 4. All four per group advance into a full Quarter-final, Semi-final and Final bracket.",
         subtitle="Apex Football League  -  Knockout stage", color="#10B981", groups=2, per=4, qualifiers=4,
         fmt="quarters_semis_final", half=25, live="live", friendlies=2, extra_live=True, cancelled_friendly=True,
-        variant=0,
+        variant=0, photoless_team=1,
         clubs=[
             ("Northgate Rovers", "NGR", "#DC2626", "#FBBF24"), ("Harborside United", "HBU", "#2563EB", "#FFFFFF"),
             ("Ironbridge Athletic", "IBA", "#0F766E", "#FDE68A"), ("Summit Strikers", "SMS", "#7C3AED", "#F59E0B"),
@@ -154,7 +163,7 @@ SHOWCASE = [
         name="Metro Premier League 2026", season="2026", owner="priya", kind="active", stage="group",
         desc="6 clubs in 2 groups of 3. The top two in each group reach the semi-finals.",
         subtitle="Metro Premier Cup  -  Group stage", color="#3B82F6", groups=2, per=3, qualifiers=2,
-        fmt="semis_final", half=20, live="live", friendlies=1, variant=1,
+        fmt="semis_final", half=20, live="live", friendlies=1, variant=1, photoless_team=2,
         clubs=[
             ("Metro Dynamos", "MDY", "#0EA5E9", "#0B0F14"), ("Eastside Rapids", "ESR", "#E11D48", "#FFFFFF"),
             ("Parkview Olympic", "PVO", "#65A30D", "#FEF08A"), ("Crown Harriers", "CRH", "#9333EA", "#FFFFFF"),
@@ -165,7 +174,7 @@ SHOWCASE = [
         name="Winter Invitational 2025", season="2025", owner="alex", kind="completed", stage="champions",
         desc="6 clubs, 2 groups of 3, semi-finals and a final. Played in December 2025; the champion is crowned.",
         subtitle="Apex Football League  -  Season archive", color="#F59E0B", groups=2, per=3, qualifiers=2,
-        fmt="semis_final", half=25, friendlies=1, variant=3,
+        fmt="semis_final", half=25, friendlies=1, variant=3, ended="2025-12-21",
         clubs=[
             ("Frostfield FC", "FFC", "#38BDF8", "#0B0F14"), ("Evergreen Athletic", "EVA", "#059669", "#FDE047"),
             ("Redwood Rangers", "RWR", "#B91C1C", "#FFFFFF"), ("Granite Bay United", "GBU", "#475569", "#F97316"),
@@ -173,15 +182,86 @@ SHOWCASE = [
         ],
     ),
     ShowcaseDef(
-        name="Summer Youth Super Cup 2026", season="2026", owner="priya", kind="draft", stage="group",
-        desc="Under-16 invitational, 8 academies in 2 groups of 4. Draft: not yet public.",
-        subtitle="Metro Premier Cup  -  Draft", color="#EC4899", groups=2, per=4, qualifiers=2,
-        fmt="semis_final", half=20, variant=2,
+        name="Summer Youth Super Cup 2026", season="2026", owner="priya", kind="upcoming", stage="group",
+        desc="Under-16 invitational, 8 academies in 2 groups of 4. Groups are drawn and the fixtures are scheduled.",
+        subtitle="Metro Premier Cup  -  Starts soon", color="#EC4899", groups=2, per=4, qualifiers=2,
+        fmt="semis_final", half=20, variant=2, friendlies=1,
         clubs=[
             ("Sunrise Academy", "SRA", "#F97316", "#FFFFFF"), ("Maple Juniors", "MPJ", "#DC2626", "#FDE68A"),
             ("Harbour Youth", "HRY", "#0284C7", "#E2E8F0"), ("Oakridge Cadets", "OKC", "#166534", "#FBBF24"),
             ("Skyline Stars", "SLS", "#6D28D9", "#F0ABFC"), ("Brightwater FC", "BWF", "#0D9488", "#0B0F14"),
             ("Pinecrest Rising", "PCR", "#BE185D", "#FFFFFF"), ("Valley Rovers", "VLR", "#CA8A04", "#1E293B"),
+        ],
+    ),
+]
+SHOWCASE += [
+    ShowcaseDef(
+        name="Autumn Premier Shield 2025", season="2025", owner="alex", kind="completed", stage="champions",
+        desc="8 clubs in 2 groups of 4, all advance into quarter-finals, semi-finals and a final decided on penalties.",
+        subtitle="Apex Football League  -  Season archive", color="#EA580C", groups=2, per=4, qualifiers=4,
+        fmt="quarters_semis_final", half=25, friendlies=1, variant=5, ended="2025-10-26", final_penalties=True,
+        clubs=[
+            ("Westbridge Wanderers", "WBW", "#1E3A8A", "#FACC15"), ("Kingsley Albion", "KGA", "#B91C1C", "#FFFFFF"),
+            ("Marlow Athletic", "MLA", "#047857", "#FDE68A"), ("Stonebridge City", "SBC", "#0369A1", "#E0F2FE"),
+            ("Hawthorn Rovers", "HWR", "#7E22CE", "#FDE047"), ("Ashford Town", "ASF", "#EA580C", "#1E293B"),
+            ("Fairhaven Dynamo", "FHD", "#0F172A", "#38BDF8"), ("Redcliffe United", "RCU", "#DC2626", "#0B0F14"),
+        ],
+    ),
+    ShowcaseDef(
+        name="Coastal Federation Cup 2025", season="2025", owner="elena", kind="completed", stage="champions",
+        desc="6 coastal clubs, 2 groups of 3, semi-finals and a final. The champion is crowned.",
+        subtitle="Emerald Coast Council  -  Season archive", color="#0EA5E9", groups=2, per=3, qualifiers=2,
+        fmt="semis_final", half=20, friendlies=1, variant=7, ended="2025-08-17",
+        clubs=[
+            ("Seabrook FC", "SBK", "#0EA5E9", "#FFFFFF"), ("Driftwood Athletic", "DWA", "#A16207", "#FEF3C7"),
+            ("Tidewater United", "TWU", "#0D9488", "#CCFBF1"), ("Lighthouse Rovers", "LHR", "#E11D48", "#FFE4E6"),
+            ("Marina Sporting", "MRS", "#2563EB", "#FBBF24"), ("Saltmarsh Town", "SMT", "#4D7C0F", "#ECFCCB"),
+        ],
+    ),
+    ShowcaseDef(
+        name="Capital City Super Trophy 2026", season="2026", owner="marcus", kind="completed", stage="champions",
+        desc="8 city clubs in 2 groups of 4. The top two in each group reached the semi-finals; the champion is crowned.",
+        subtitle="Capital Sports Federation  -  Season archive", color="#B45309", groups=2, per=4, qualifiers=2,
+        fmt="semis_final", half=25, friendlies=1, variant=9, ended="2026-06-14",
+        clubs=[
+            ("Capital Lions", "CPL", "#B45309", "#FDE68A"), ("Parliament Hill", "PHL", "#1D4ED8", "#E2E8F0"),
+            ("Riverside Royals", "RSR", "#BE123C", "#FFFFFF"), ("Metropolitan Union", "MTU", "#0F766E", "#FACC15"),
+            ("Northern Line", "NLN", "#4338CA", "#FCA5A5"), ("Old Town Athletic", "OTA", "#166534", "#FEF9C3"),
+            ("Docklands FC", "DKL", "#0369A1", "#FB923C"), ("Southbank Strikers", "SBS", "#7C2D12", "#FED7AA"),
+        ],
+    ),
+    ShowcaseDef(
+        name="Continental Club Challenge 2026", season="2026", owner="priya", kind="upcoming", stage="group",
+        desc="8 clubs from across the region, 2 groups of 4. Groups are drawn and the fixtures are scheduled.",
+        subtitle="Metro Premier Cup  -  Starts soon", color="#2563EB", groups=2, per=4, qualifiers=2,
+        fmt="semis_final", half=25, friendlies=1, variant=4,
+        clubs=[
+            ("Nordic Stars", "NDS", "#1E40AF", "#BFDBFE"), ("Iberia Sporting", "IBS", "#DC2626", "#FDE047"),
+            ("Alpine Rangers", "ALR", "#15803D", "#FFFFFF"), ("Baltic Wanderers", "BLW", "#0891B2", "#F8FAFC"),
+            ("Danube United", "DNU", "#9D174D", "#FBCFE8"), ("Adriatic Athletic", "ADA", "#1D4ED8", "#FFFFFF"),
+            ("Carpathian FC", "CRP", "#CA8A04", "#1C1917"), ("Aegean Town", "AGT", "#0E7490", "#FDBA74"),
+        ],
+    ),
+    ShowcaseDef(
+        name="Emerald Coast Derby Series 2026", season="2026", owner="elena", kind="upcoming", stage="group",
+        desc="6 local rivals, 2 groups of 3, derby fixtures scheduled across the coast.",
+        subtitle="Emerald Coast Council  -  Starts soon", color="#059669", groups=2, per=3, qualifiers=2,
+        fmt="semis_final", half=20, friendlies=1, variant=6,
+        clubs=[
+            ("Emerald Bay FC", "EBF", "#059669", "#ECFDF5"), ("Palmetto United", "PMU", "#F59E0B", "#14532D"),
+            ("Coral Harbour", "CHB", "#F43F5E", "#FFF1F2"), ("Sandbar Rovers", "SBR", "#D97706", "#FFFFFF"),
+            ("Mangrove Athletic", "MGA", "#166534", "#BBF7D0"), ("Breakwater Sporting", "BWS", "#1E40AF", "#FDE68A"),
+        ],
+    ),
+    ShowcaseDef(
+        name="National Founders Cup 2026", season="2026", owner="marcus", kind="upcoming", stage="group",
+        desc="6 founding clubs, 2 groups of 3. Groups are drawn and the fixtures are scheduled.",
+        subtitle="Capital Sports Federation  -  Starts soon", color="#BE185D", groups=2, per=3, qualifiers=2,
+        fmt="semis_final", half=20, friendlies=1, variant=8,
+        clubs=[
+            ("Founders Park", "FPK", "#7F1D1D", "#FDE68A"), ("Liberty Rovers", "LBR", "#1E3A8A", "#FCA5A5"),
+            ("Heritage United", "HRT", "#4C1D95", "#E9D5FF"), ("Pioneer Athletic", "PNA", "#B45309", "#FFFFFF"),
+            ("Union Square", "USQ", "#0F766E", "#FDE047"), ("Republic Town", "RPT", "#BE185D", "#F1F5F9"),
         ],
     ),
 ]
@@ -287,15 +367,16 @@ class ShowcaseSeeder(Seeder):
     hand-picked clubs, bigger squads and generated artwork."""
 
     def build_showcase(self, d: ShowcaseDef, organizer: User) -> tuple[Build, list[ImageJob]]:
-        spec = Spec(index=d.index, kind=d.kind, arch="showcase", stage=d.stage, live=d.live,
-                    friendlies=d.friendlies, variant=d.variant)
+        upcoming = d.kind == "upcoming"  # engine-wise a draft (nothing played, future fixtures) but published
+        spec = Spec(index=d.index, kind="draft" if upcoming else d.kind, arch="showcase", stage=d.stage, live=d.live,
+                    friendlies=d.friendlies, variant=d.variant, published=upcoming, final_penalties=d.final_penalties)
         config = TournamentConfig(
             num_groups=d.groups, teams_per_group=d.per, qualifiers_per_group=d.qualifiers, knockout_format=d.fmt,
             half_duration_minutes=d.half,
         )
         tournament = Tournament(
             id=PydanticObjectId(), organizer_id=organizer.id, name=d.name, slug=d.slug, season=d.season,
-            status=d.kind, format_description=d.desc, stage="group", config=config,
+            status="active" if upcoming else d.kind, format_description=d.desc, stage="group", config=config,
         )
         b = Build(tournament=tournament, spec=spec, organizer=organizer)
         jobs = [
@@ -317,7 +398,7 @@ class ShowcaseSeeder(Seeder):
                 self._simulate(b, pending, "live")
         self._schedule(b)
         if d.kind == "completed":
-            self._shift_to_december(b)
+            self._shift_to_end(b, d.ended)
         self._assign_scorers(b)
         self._mark_starters(b)
         return b, jobs
@@ -344,9 +425,10 @@ class ShowcaseSeeder(Seeder):
                     dcl_id=f"DCL-{seq:03d}", player_code=f"PLY-{seq:03d}", name=pname, number=number,
                     is_manager=is_manager,
                 )
-                if not (i == 1 and number == PHOTOLESS_NUMBER):
+                if not (i == d.photoless_team and number == PHOTOLESS_NUMBER):
                     jobs.append(ImageJob(player, "photo_url", "photos",
-                                         art.portrait_png(number, primary, secondary, is_manager=is_manager), "image/png"))
+                                         art.portrait_webp(pname, number, primary, secondary, is_manager=is_manager),
+                                         "image/webp"))
                 roster.append(player)
                 if not is_manager:
                     outfield.append(player)
@@ -354,13 +436,13 @@ class ShowcaseSeeder(Seeder):
             b.teams[team.id] = TeamCtx(team=team, players=outfield, rating=0.75 + rng.random() * 0.6)
         b.tournament.player_seq = seq
 
-    def _shift_to_december(self, b: Build) -> None:
-        """The archive tournament happened in December 2025, whatever today's date is."""
-        dated = [m for m in b.matches if m.date]
+    def _shift_to_end(self, b: Build, ended: str) -> None:
+        """A completed tournament's final was played on `ended`, whatever today's date is."""
+        dated = [m for m in b.matches if m.date and m.stage != "extra"]  # the final is the last competition match
         if not dated:
             return
         last = max(datetime.fromisoformat(m.date) for m in dated)
-        delta = datetime(2025, 12, 21) - last
+        delta = datetime.fromisoformat(ended) - last
         for m in b.matches:
             if m.date:
                 m.date = (datetime.fromisoformat(m.date) + delta).date().isoformat()
@@ -663,7 +745,7 @@ def print_summary(result: dict) -> None:
     if result.get("images_verified"):
         print(f"R2 images: HEAD-verified a sample for {result['images_verified']} tournament(s)")
     if result["password_source"] == PASSWORD_ENV:
-        print(f"\nLogins (all four accounts use the password in ${PASSWORD_ENV}; it is not printed)")
+        print(f"\nLogins (all eight accounts use the password in ${PASSWORD_ENV}; it is not printed)")
     else:
         print(f"\nLogins (local default password {SHOWCASE_PASSWORD!r})")
     print(f"  {'role':<13}{'username':<18}{'organisation':<26}{'portal'}")

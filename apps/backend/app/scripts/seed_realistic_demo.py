@@ -218,6 +218,8 @@ class Spec:
     friendlies: int = 0
     cancel_one: bool = False
     variant: int = 0
+    published: bool = False  # a "draft"-shaped build (nothing played, fixtures in the future) stored as a public, active tournament
+    final_penalties: bool = False  # decide the final on penalties
 
 
 def plan_tournaments(total: int) -> list[Spec]:
@@ -641,7 +643,9 @@ class Seeder:
             if state == "up":
                 return
             if state == "ft":
-                self._simulate(b, m, "ft", force_decided=True, penalties=rng.random() < PENALTY_SHARE)
+                shootout = rng.random() < PENALTY_SHARE  # always drawn, so the random stream is unchanged by the flag
+                self._simulate(b, m, "ft", force_decided=True,
+                               penalties=shootout or (spec.final_penalties and m.bracket_slot == "FINAL"))
             else:
                 self._simulate(b, m, state)
 
@@ -833,8 +837,10 @@ async def verify(builds: list[Build], rng: random.Random) -> list[str]:
                 problems.append(f"{t.slug}: champion differs from the simulated winner")
         if b.spec.kind == "active" and t.status != "active":
             problems.append(f"{t.slug}: active tournament has status {t.status!r}")
-        if b.spec.kind == "draft" and (t.status != "draft" or t.champion_team_id):
-            problems.append(f"{t.slug}: draft tournament is {t.status!r}")
+        if b.spec.kind == "draft":
+            want = "active" if b.spec.published else "draft"
+            if t.status != want or t.champion_team_id:
+                problems.append(f"{t.slug}: not-yet-started tournament is {t.status!r}, expected {want!r}")
         changed = await recompute_bracket(t.id)
         if changed:
             problems.append(f"{t.slug}: bracket was not self-consistent ({len(changed)} slot(s) changed)")

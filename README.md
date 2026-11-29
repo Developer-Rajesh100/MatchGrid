@@ -81,7 +81,7 @@ Compound and partial-unique indexes keep tenants honest: `(tournament_id, match_
 
 ## Try the demo
 
-The repository ships with a **showcase seeder** that fills the product with four tournaments, four named accounts and real generated artwork, so every page has something on it.
+The repository ships with a **showcase seeder** that fills the product with ten tournaments, eight named accounts and real generated artwork, so every page has something on it.
 
 ```bash
 bun run setup            # one-time: Docker Mongo, Python venv, Bun packages, migrations
@@ -95,20 +95,27 @@ The same thing from the original seeder entry point: `cd apps/backend && ./.venv
 
 | Tournament | Owner | State | What you will see |
 |---|---|---|---|
-| **Apex Champions Cup 2026** | Apex Football League | active, **knockout** | 8 clubs in 2 groups of 4, complete group tables, all four quarter-finals played (one on penalties), one semi-final done and one **live** with a running clock, a second live friendly, leaderboards for goals, assists, discipline and POTM |
+| **Apex Champions Cup 2026** | Apex Football League | active, **knockout** | 8 clubs in 2 groups of 4, complete group tables, all four quarter-finals played (one on penalties), one semi-final done and one **live** with a running clock, a second live friendly, a cancelled friendly, leaderboards for goals, assists, discipline and POTM |
 | **Metro Premier League 2026** | Metro Premier Cup | active, **group stage** | 6 clubs in 2 groups of 3, mid-table results, 1 **live** match, upcoming fixtures |
 | **Winter Invitational 2025** | Apex Football League | **completed** | Full group stage, semi-finals and final, crowned champion, full match event timelines |
-| **Summer Youth Super Cup 2026** | Metro Premier Cup | **draft** | Visible only to its organizer and the superadmin: demonstrates multi-tenant draft privacy |
+| **Autumn Premier Shield 2025** | Apex Football League | **completed** | 8 clubs, quarter-finals, semi-finals and a final **decided on penalties** |
+| **Coastal Federation Cup 2025** | Emerald Coast Council | **completed** | 6 clubs, group stage, semi-finals and a final |
+| **Capital City Super Trophy 2026** | Capital Sports Federation | **completed** | 8 clubs, group stage, semi-finals and a final (June 2026) |
+| **Summer Youth Super Cup 2026**, **Continental Club Challenge 2026** | Metro Premier Cup | **upcoming** | 8 clubs each, full rosters, groups drawn, every fixture scheduled in the future, nothing played |
+| **Emerald Coast Derby Series 2026** | Emerald Coast Council | **upcoming** | 6 clubs, groups drawn, fixtures scheduled |
+| **National Founders Cup 2026** | Capital Sports Federation | **upcoming** | 6 clubs, groups drawn, fixtures scheduled |
+
+*Upcoming* tournaments are stored with status `active` (the platform's status enum is `draft | active | completed`, and drafts are hidden from the public hub), so the hub lists them under **All** and **Active** with zero live matches. A private draft is still supported by the seeder (`kind="draft"`); none ships by default so that all ten are publicly visible.
 
 **Bracket seeding rule.** Apex Champions Cup uses the `quarters_semis_final` format with `qualifiers_per_group = 4`: with two groups of four, *every* team advances, so the group tables decide the seeding and the quarter-finals pair the eight teams in a cross-group fold (1st-seed v 8th, and so on). The quarter-final format needs at least 8 qualifiers, which is why this configuration is the one that fits an 8-club, 2-group event.
 
 Every played fixture has a squad sheet (7 starters plus bench) and chronological goal / assist / yellow / red / POTM events. Standings, player statistics, bracket progression and the tournament stage are produced by the application's own services, not written directly, and the seeder cross-checks them before it reports success.
 
-Crests, jersey portraits, logos and banners are drawn with Pillow (eight crest templates in each club's colours, numbered jersey portraits in team colours), so there are no placeholder boxes anywhere.
+Crests, player portraits, logos and banners are drawn with Pillow: eight crest templates in each club's colours, and a 256 px illustrated head-and-shoulders portrait per player and coach (skin tone, hair, beard, eyes, brows and expression derived from the name, the kit from the club colours, about 23 KB WebP each). Two squad members (the #14 of one Apex and one Metro club) deliberately have no portrait so the initials fallback avatar stays visible.
 
 ### Demo logins
 
-Locally every showcase account uses the password **`DemoPass#2026`**. Against production or any remote MongoDB the seeder refuses that default: set `SHOWCASE_DEMO_PASSWORD` (16+ characters, e.g. `python -c "import secrets;print(secrets.token_urlsafe(24))"`) and share it only with the people who should log in. The seeder never prints it and re-keys existing showcase accounts to it.
+Locally every one of the eight showcase accounts uses the password **`DemoPass#2026`**. Against production or any remote MongoDB the seeder refuses that default: set `SHOWCASE_DEMO_PASSWORD` (16+ characters, e.g. `python -c "import secrets;print(secrets.token_urlsafe(24))"`) and share it only with the people who should log in. The seeder never prints it and re-keys existing showcase accounts to it.
 
 | Role | Username | Organization | Portal | What to look at |
 |---|---|---|---|---|
@@ -116,9 +123,12 @@ Locally every showcase account uses the password **`DemoPass#2026`**. Against pr
 | Organizer | `priya.organizer` | Metro Premier Cup | `/organizer` | Metro Premier League + the private draft Youth Cup |
 | Scorer | `sam.scorer` | Apex Football League | `/scorer` | Assigned Apex fixtures; open the live semi-final to run the clock and add events |
 | Scorer | `maya.scorer` | Metro Premier Cup | `/scorer` | Assigned Metro fixtures, including the live match |
+| Organizer | `marcus.organizer` | Capital Sports Federation | `/organizer` | Capital City Super Trophy (completed) + National Founders Cup (upcoming) |
+| Organizer | `elena.organizer` | Emerald Coast Council | `/organizer` | Coastal Federation Cup (completed) + Emerald Coast Derby Series (upcoming) |
+| Scorer | `tomas.scorer`, `lucia.scorer` | Capital Sports Federation, Emerald Coast Council | `/scorer` | Assigned fixtures of their organizer's tournaments |
 | Superadmin | *your configured account* | | `/superadmin` | All tenants, user management, platform stats |
 
-The public pages (`/`, `/t/<slug>/…`) need no login. Log in as `priya.organizer` to see the draft tournament that the public hub hides.
+The public pages (`/`, `/t/<slug>/…`) need no login.
 
 ### Seeder options
 
@@ -131,12 +141,12 @@ cd apps/backend
 ```
 
 * **Idempotent.** Content is keyed by slug and username, so a re-run creates nothing new. Existing tournaments are skipped. The "live right now" matches are re-anchored on each run so their clocks keep ticking realistically; run it again whenever the live matches get stale.
-* **Safe by default.** Artwork is embedded in MongoDB as data URIs (`--media inline`) and nothing is written to R2. It refuses a database whose name contains `test`, and refuses `ENVIRONMENT=production` or any non-local MongoDB unless `--allow-production` is passed. It never creates or changes the superadmin, and `--reset-showcase` removes only the four showcase accounts and their tournaments.
+* **Safe by default.** Artwork is embedded in MongoDB as data URIs (`--media inline`) and nothing is written to R2. It refuses a database whose name contains `test`, and refuses `ENVIRONMENT=production` or any non-local MongoDB unless `--allow-production` is passed. It never creates or changes the superadmin, and `--reset-showcase` removes only the eight showcase accounts and their ten tournaments.
 * **Live deployment (deliberate, opt-in).** Point `MONGO_URI` / `R2_*` at the production services and add `--allow-production --media r2` (plus `--reset-showcase` to rebuild). Artwork is then uploaded through the same `StorageService` the app uses, so the stored URLs are real R2 CDN URLs.
 * **Production password.** `SHOWCASE_DEMO_PASSWORD` is mandatory for a live database; without it the run aborts.
 * **R2 hardening.** `--media r2` aborts unless `R2_PUBLIC_BASE_URL` is `https://`, a `--dry-run` HEADs the bucket, and after each tournament's upload a sample of the CDN URLs is HEAD-checked (a failure rolls that tournament back).
 * **Placeholder tournament.** The empty "MatchGrid" tournament that migrations create is deleted (`--placeholder delete`, default), hidden as a draft (`hide`) or left (`keep`). It is only touched when it is owned by the superadmin and has no teams, players or results.
-* **Live clocks.** `--reanchor-only` moves just the running live matches of the showcase tournaments to a fresh early minute (no seeding, no R2). `.github/workflows/reanchor-showcase.yml` runs it every 30 minutes using the `MONGO_URI` and `MONGO_DB_NAME` repository secrets.
+* **Live clocks.** `--reanchor-only` moves just the running live matches of the showcase tournaments (all ten, via the same slug list) to a fresh early minute (no seeding, no R2). `.github/workflows/reanchor-showcase.yml` runs it every 30 minutes using the `MONGO_URI` and `MONGO_DB_NAME` repository secrets.
 * **Extra states.** The Apex cup has a cancelled friendly, each tournament has one squad member without a portrait (fallback avatar), and the draft cup has upcoming fixtures.
 * The older `bun run seed:demo` (about 50 generic tournaments for volume testing) is unchanged.
 
@@ -163,7 +173,7 @@ bun run dev       # Mongo + FastAPI (reload) on :8001 + Vite on :5173, with pref
 |---|---|
 | `bun run setup` | Bootstrap: Docker Mongo, Python `.venv`, Bun packages, migrations |
 | `bun run dev` | Mongo + backend (`:8001`) + frontend (`:5173`) |
-| `bun run seed:showcase` | Four-tournament showcase with accounts and artwork |
+| `bun run seed:showcase` | Ten-tournament showcase with accounts and artwork |
 | `bun run seed:demo` | ~50 generic tournaments (volume demo) |
 | `bun run test` | Pytest + Vitest |
 | `bun run test:e2e` | Playwright multi-role E2E |

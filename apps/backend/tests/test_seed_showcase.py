@@ -25,6 +25,21 @@ from app.scripts import seed_showcase as showcase
 from app.scripts import showcase_art as art
 
 
+REAL_PORTRAIT = art.portrait_webp  # the real renderer (~0.13 s each); seeding tests stub it, art tests use this
+
+
+@pytest.fixture(autouse=True)
+def _cheap_portraits(monkeypatch):
+    """A full seed needs ~770 portraits; rendering them per test would add minutes. The renderer itself is
+    covered by test_portraits_* below, and the seed only needs a valid, decodable WebP per player."""
+    def fake(name, number, primary, secondary, is_manager=False, size=256):
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), art.hex_rgb(primary)).save(buf, format="WEBP")
+        return buf.getvalue()
+
+    monkeypatch.setattr(art, "portrait_webp", fake)
+
+
 @pytest.fixture(autouse=True)
 async def _no_leftover_marker(clean_db):
     db = get_client()[get_settings().mongo_db_name]
@@ -42,7 +57,7 @@ async def _by_slug(slug):
     return await Tournament.find_one(Tournament.slug == slug)
 
 
-async def test_showcase_builds_four_tournaments_in_every_lifecycle_state():
+async def test_showcase_builds_ten_tournaments_in_every_lifecycle_state():
     result = await showcase.seed_showcase()
     assert result["status"] == "seeded"
     assert result["problems"] == []  # cross-checked against the app's own standings/stage/bracket/stat services
@@ -55,7 +70,7 @@ async def test_showcase_builds_four_tournaments_in_every_lifecycle_state():
     assert apex.config.knockout_format == "quarters_semis_final" and apex.config.qualifiers_per_group == 4
     assert (metro.status, metro.stage) == ("active", "group")
     assert (winter.status, winter.stage) == ("completed", "champions") and winter.champion_team_id
-    assert youth.status == "draft" and youth.champion_team_id is None
+    assert (youth.status, youth.stage) == ("active", "group") and youth.champion_team_id is None
 
     assert await Team.find(Team.tournament_id == apex.id).count() == 8
     assert await Team.find(Team.tournament_id == metro.id).count() == 6
@@ -109,7 +124,7 @@ async def test_rerun_is_idempotent_and_reset_rebuilds_cleanly():
     assert await _counts() == before  # nothing duplicated, nothing removed
 
     rebuilt = await showcase.seed_showcase(reset=True)
-    assert rebuilt["removed"] == {"tournaments": 4, "users": 4}
+    assert rebuilt["removed"] == {"tournaments": 10, "users": 8}
     assert await _counts() == before  # deterministic content: the same shape comes back
 
 
@@ -164,7 +179,7 @@ async def test_images_are_real_decodable_pngs_and_no_slot_is_empty():
     for player in await Player.find_all().to_list():
         if player.photo_url is None:
             continue  # the deliberate photo-less squad members (see the next test)
-        assert player.photo_url.startswith("data:image/png;base64,")
+        assert player.photo_url.startswith("data:image/webp;base64,")
     # crests differ from each other (distinct colours/templates), and decode as RGBA
     crests = {team.crest_url for team in await Team.find_all().to_list()}
     assert len(crests) == await Team.find_all().count()
@@ -176,17 +191,23 @@ def test_artwork_is_deterministic_valid_and_distinct():
     assert a != art.crest_png("Apex Rovers", "#DC2626", "#FBBF24", 3)
     img = Image.open(io.BytesIO(a))
     assert img.format == "PNG" and img.size == (160, 160)
-    assert Image.open(io.BytesIO(art.portrait_png(9, "#2563EB", "#FFFFFF"))).size == (128, 128)
+    p1 = REAL_PORTRAIT("Liam Carter", 9, "#2563EB", "#FFFFFF")
+    img = Image.open(io.BytesIO(p1))
+    assert img.format == "WEBP" and img.size == (256, 256) and 8_000 < len(p1) < 60_000
+    assert p1 == REAL_PORTRAIT("Liam Carter", 9, "#2563EB", "#FFFFFF")  # deterministic
+    assert p1 != REAL_PORTRAIT("Noah Okafor", 9, "#2563EB", "#FFFFFF")  # a different face for a different player
+    assert p1 != REAL_PORTRAIT("Liam Carter", 9, "#DC2626", "#FFFFFF")  # a different kit for a different club
+    assert p1 != REAL_PORTRAIT("Liam Carter", 9, "#2563EB", "#FFFFFF", is_manager=True)
     assert Image.open(io.BytesIO(art.banner_webp("T", "S", "#10B981"))).format == "WEBP"
     from app.services.storage import StorageService
 
-    for blob in (a, art.portrait_png(9, "#2563EB", "#FFFFFF"), art.logo_png("Winter Cup", "#F59E0B", "2025")):
+    for blob in (a, p1, art.logo_png("Winter Cup", "#F59E0B", "2025")):
         StorageService().validate_image_bytes(blob)  # the exact check the upload endpoint applies
 
 
 async def test_dry_run_writes_nothing():
     result = await showcase.seed_showcase(dry_run=True)
-    assert result["status"] == "dry-run" and len(result["would_create"]) == 4
+    assert result["status"] == "dry-run" and len(result["would_create"]) == 10
     assert await Tournament.find_all().count() == 0 and await User.find_all().count() == 0
 
 
@@ -217,10 +238,10 @@ async def test_extra_coverage_cancelled_match_photoless_players_and_upcoming_dra
     assert len(cancelled) == 1 and cancelled[0].tournament_id == apex.id and cancelled[0].stage == "extra"
     assert cancelled[0].notes and cancelled[0].team1_id and cancelled[0].team2_id
     assert apex.stage == "semis"  # an extra match never moves the tournament stage
-    # exactly one portrait-less player per tournament, so the fallback avatar is exercised everywhere
+    # two portrait-less players in the running tournaments, so the initials fallback avatar stays exercised
     bare = await Player.find({"photo_url": None}).to_list()
-    assert len(bare) == 4 and not any(p.is_manager for p in bare)
-    assert len({p.tournament_id for p in bare}) == 4
+    assert len(bare) == 2 and not any(p.is_manager for p in bare) and all(p.number == 14 for p in bare)
+    assert {p.tournament_id for p in bare} == {apex.id, (await _by_slug("metro-premier-league-2026")).id}
     upcoming = await Match.find(Match.tournament_id == youth.id, Match.status == "upcoming").to_list()
     assert len(upcoming) >= 2 and all(m.date and m.venue for m in upcoming)
 
@@ -349,7 +370,7 @@ async def test_full_seed_removes_the_placeholder_from_the_hub():
     result = await showcase.seed_showcase()
     assert result["placeholder"][0]["action"] == "deleted"
     assert await Tournament.find(Tournament.slug == "matchgrid").count() == 0
-    assert await Tournament.find_all().count() == 4
+    assert await Tournament.find_all().count() == 10
 
 
 async def test_r2_mode_needs_an_https_public_url_and_verifies_uploads(monkeypatch):
@@ -374,3 +395,101 @@ async def test_r2_mode_needs_an_https_public_url_and_verifies_uploads(monkeypatc
     bad = await showcase.verify_uploaded_urls(urls, head=flaky, attempts=1)
     assert len(bad) == 1 and "HTTP 401" in bad[0] and len(calls) == 14  # logo + banner + 12 sampled
     assert await showcase.verify_uploaded_urls(urls[:3], head=lambda u: (200, "text/html"), attempts=1)
+
+
+async def test_ten_tournaments_four_completed_two_running_four_upcoming():
+    from datetime import date
+
+    from app.routers.tournament import list_public_tournaments
+
+    result = await showcase.seed_showcase()
+    assert result["problems"] == [] and len(result["tournaments"]) == 10
+    hub = {t.slug: t for t in await list_public_tournaments()}
+    assert len(hub) == 10  # every showcase tournament is on the public hub, none hidden as a draft
+    assert not any(t.status == "draft" for t in hub.values())
+
+    completed = [d for d in showcase.SHOWCASE if d.kind == "completed"]
+    running = [d for d in showcase.SHOWCASE if d.kind == "active"]
+    upcoming = [d for d in showcase.SHOWCASE if d.kind == "upcoming"]
+    assert (len(completed), len(running), len(upcoming)) == (4, 2, 4)
+
+    for d in completed:
+        t = await _by_slug(d.slug)
+        assert (t.status, t.stage) == ("completed", "champions") and t.champion_team_id, d.name
+        assert await Match.find(Match.tournament_id == t.id, Match.status == "live").count() == 0
+        final = await Match.find_one(Match.tournament_id == t.id, Match.stage == "final")
+        assert final.status == "full_time" and final.date == d.ended
+    # Autumn Premier Shield: 8 clubs, QF -> SF -> Final, and the final was settled on penalties
+    autumn = await _by_slug("autumn-premier-shield-2025")
+    stages = [m.stage for m in await Match.find(Match.tournament_id == autumn.id).to_list()]
+    assert stages.count("quarter") == 4 and stages.count("semi") == 2 and stages.count("final") == 1
+    final = await Match.find_one(Match.tournament_id == autumn.id, Match.stage == "final")
+    goals = [e for e in await MatchEvent.find(MatchEvent.match_id == final.id, MatchEvent.type == "goal").to_list()]
+    by_team = {final.team1_id: 0, final.team2_id: 0}
+    for e in goals:
+        by_team[e.team_id] += 1
+    assert by_team[final.team1_id] == by_team[final.team2_id]  # level after the clock...
+    assert final.winner_override_id in (final.team1_id, final.team2_id)  # ...so the shootout decided it
+    assert autumn.champion_team_id == final.winner_override_id
+
+    live_total = 0
+    for d in running:
+        t = await _by_slug(d.slug)
+        assert t.status == "active"
+        live_total += await Match.find(Match.tournament_id == t.id, Match.status == "live").count()
+    assert live_total == 3
+
+    today = date.today().isoformat()
+    for d in upcoming:
+        t = await _by_slug(d.slug)
+        assert (t.status, t.stage) == ("active", "group") and t.champion_team_id is None, d.name
+        matches = await Match.find(Match.tournament_id == t.id).to_list()
+        assert matches and all(m.status == "upcoming" for m in matches)  # nothing played, nothing live
+        assert all(m.date and m.date > today and m.venue for m in matches)  # every fixture is scheduled in the future
+        teams = await Team.find(Team.tournament_id == t.id).count()
+        assert teams == len(d.clubs)
+        assert await showcase.GroupTeam.find(showcase.GroupTeam.tournament_id == t.id).count() == teams  # groups are drawn
+        assert await Player.find(Player.tournament_id == t.id).count() == teams * 11
+        assert await TournamentStanding.find(TournamentStanding.tournament_id == t.id, TournamentStanding.played > 0).count() == 0
+    assert (await User.find(User.role == UserRole.ORGANIZER).count(), await User.find(User.role == UserRole.SCORER).count()) == (4, 4)
+    marcus = await User.find_one(User.username == "marcus.organizer")
+    elena = await User.find_one(User.username == "elena.organizer")
+    assert (await _by_slug("capital-city-super-trophy-2026")).organizer_id == marcus.id
+    assert (await _by_slug("national-founders-cup-2026")).organizer_id == marcus.id
+    assert (await _by_slug("coastal-federation-cup-2025")).organizer_id == elena.id
+    assert (await User.find_one(User.username == "tomas.scorer")).created_by == marcus.id
+    assert (await User.find_one(User.username == "lucia.scorer")).created_by == elena.id
+
+
+async def test_reanchor_covers_live_matches_of_every_showcase_tournament_owner():
+    from datetime import datetime, timedelta, timezone
+
+    await showcase.seed_showcase()
+    stale = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
+    for m in await Match.find(Match.status == "live").to_list():
+        m.started_at = stale
+        await m.save()
+    assert await showcase._reanchor_live(datetime.now(timezone.utc)) == 3
+    assert set(await showcase._showcase_owner_ids()) == {
+        u.id for u in await User.find(User.role == UserRole.ORGANIZER).to_list()}
+
+
+def test_portraits_are_varied_illustrated_faces_in_the_target_size_range():
+    from app.services.storage import StorageService
+
+    first = ["Liam", "Noah", "Mateo", "Arjun", "Kenji", "Diego", "Omar", "Ethan", "Rafael", "Luca", "Samuel", "Viktor"]
+    last = ["Carter", "Okafor", "Silva", "Mehta", "Tanaka", "Ramos", "Haddad", "Brooks", "Costa", "Rossi"]
+    kits = [("#DC2626", "#FBBF24"), ("#2563EB", "#FFFFFF"), ("#0F766E", "#FDE68A"), ("#7C3AED", "#F59E0B")]
+    names = [f"{f} {l}" for f in first for l in last][:60]
+    blobs = []
+    for i, name in enumerate(names[:24]):
+        primary, secondary = kits[i % 4]
+        blob = REAL_PORTRAIT(name, [1, 3, 4, 5, 7, 8, 9, 10, 11, 14][i % 10], primary, secondary, is_manager=i % 12 == 11)
+        StorageService().validate_image_bytes(blob)  # the exact check the upload endpoint applies
+        assert 10_000 < len(blob) < 45_000, (name, len(blob))
+        assert Image.open(io.BytesIO(blob)).size == (256, 256)
+        blobs.append(blob)
+    assert len(set(blobs)) == len(blobs)  # no two players share a portrait
+    traits = [art._portrait_traits(n, 9, False) for n in names]
+    assert len({t["skin"] for t in traits}) >= 5 and len({t["style"] for t in traits}) >= 6
+    assert len({t["beard"] for t in traits}) >= 4 and len({t["hair"] for t in traits}) >= 5
