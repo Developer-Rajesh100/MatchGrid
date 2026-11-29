@@ -971,6 +971,8 @@ def main() -> None:
     parser.add_argument("--media", choices=("inline", "r2"), default="inline", help="showcase only")
     parser.add_argument("--reset-showcase", action="store_true", help="showcase only")
     parser.add_argument("--dry-run", action="store_true", help="showcase only")
+    parser.add_argument("--reanchor-only", action="store_true", help="showcase only")
+    parser.add_argument("--placeholder", choices=("delete", "hide", "keep"), default="delete", help="showcase only")
     args = parser.parse_args()
     if args.showcase:
         from app.scripts import seed_showcase

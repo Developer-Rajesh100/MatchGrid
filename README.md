@@ -108,7 +108,7 @@ Crests, jersey portraits, logos and banners are drawn with Pillow (eight crest t
 
 ### Demo logins
 
-Every showcase account uses the password **`DemoPass#2026`**. This is a local demo password: it is not the production superadmin's.
+Locally every showcase account uses the password **`DemoPass#2026`**. Against production or any remote MongoDB the seeder refuses that default: set `SHOWCASE_DEMO_PASSWORD` (16+ characters, e.g. `python -c "import secrets;print(secrets.token_urlsafe(24))"`) and share it only with the people who should log in. The seeder never prints it and re-keys existing showcase accounts to it.
 
 | Role | Username | Organization | Portal | What to look at |
 |---|---|---|---|---|
@@ -133,6 +133,11 @@ cd apps/backend
 * **Idempotent.** Content is keyed by slug and username, so a re-run creates nothing new. Existing tournaments are skipped. The "live right now" matches are re-anchored on each run so their clocks keep ticking realistically; run it again whenever the live matches get stale.
 * **Safe by default.** Artwork is embedded in MongoDB as data URIs (`--media inline`) and nothing is written to R2. It refuses a database whose name contains `test`, and refuses `ENVIRONMENT=production` or any non-local MongoDB unless `--allow-production` is passed. It never creates or changes the superadmin, and `--reset-showcase` removes only the four showcase accounts and their tournaments.
 * **Live deployment (deliberate, opt-in).** Point `MONGO_URI` / `R2_*` at the production services and add `--allow-production --media r2` (plus `--reset-showcase` to rebuild). Artwork is then uploaded through the same `StorageService` the app uses, so the stored URLs are real R2 CDN URLs.
+* **Production password.** `SHOWCASE_DEMO_PASSWORD` is mandatory for a live database; without it the run aborts.
+* **R2 hardening.** `--media r2` aborts unless `R2_PUBLIC_BASE_URL` is `https://`, a `--dry-run` HEADs the bucket, and after each tournament's upload a sample of the CDN URLs is HEAD-checked (a failure rolls that tournament back).
+* **Placeholder tournament.** The empty "MatchGrid" tournament that migrations create is deleted (`--placeholder delete`, default), hidden as a draft (`hide`) or left (`keep`). It is only touched when it is owned by the superadmin and has no teams, players or results.
+* **Live clocks.** `--reanchor-only` moves just the running live matches of the showcase tournaments to a fresh early minute (no seeding, no R2). `.github/workflows/reanchor-showcase.yml` runs it every 30 minutes using the `MONGO_URI` and `MONGO_DB_NAME` repository secrets.
+* **Extra states.** The Apex cup has a cancelled friendly, each tournament has one squad member without a portrait (fallback avatar), and the draft cup has upcoming fixtures.
 * The older `bun run seed:demo` (about 50 generic tournaments for volume testing) is unchanged.
 
 ---

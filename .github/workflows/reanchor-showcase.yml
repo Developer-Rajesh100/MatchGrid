@@ -1,0 +1,44 @@
+name: Re-anchor showcase live clocks
+
+# Keeps the showcase's "live right now" matches reading a believable early minute on the public site.
+# It only moves kick-off times of live matches in the four showcase tournaments: no seeding, no R2.
+#
+# Required repository secrets:  MONGO_URI (Atlas connection string)   MONGO_DB_NAME (production database name)
+# Matches are 40-50 minutes long and the re-anchored minute sits at 10%-30% of that, so the clock stays
+# in range for roughly 30 minutes: hence the half-hourly schedule. GitHub may delay scheduled runs by
+# several minutes, and disables schedules in repositories with no activity for 60 days.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reanchor-showcase
+  cancel-in-progress: false
+
+jobs:
+  reanchor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: apps/backend/requirements.txt
+      - name: Install backend dependencies
+        working-directory: apps/backend
+        run: pip install -r requirements.txt
+      - name: Re-anchor live matches
+        working-directory: apps/backend
+        env:
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          MONGO_DB_NAME: ${{ secrets.MONGO_DB_NAME }}
+          ENVIRONMENT: development
+          AUTO_MIGRATE: 'false'
+        run: python -m app.scripts.seed_showcase --reanchor-only --allow-production

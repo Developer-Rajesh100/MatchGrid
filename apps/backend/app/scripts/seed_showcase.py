@@ -21,6 +21,14 @@ Re-running never duplicates anything. Existing showcase tournaments are skipped,
 clocks are re-anchored so the live matches keep ticking realistically. `--reset-showcase` removes only the
 showcase accounts and tournaments (and their R2 folders) before rebuilding.
 
+Production extras:
+  * SHOWCASE_DEMO_PASSWORD   password for the four demo accounts. REQUIRED (>= 16 chars) for production or any
+                             remote MongoDB; the public default is only ever used against a local database.
+                             It is never printed. Existing showcase accounts are re-keyed to it.
+  * --reanchor-only          only moves the live matches' kick-off times (no seeding, no R2); meant for a scheduler
+  * --placeholder {delete,hide,keep}   what to do with the empty migration-created default tournament
+  * --media r2 aborts unless R2_PUBLIC_BASE_URL is https://, and HEAD-checks a sample of uploaded CDN URLs
+
 Safety: refuses a database whose name contains "test", and refuses ENVIRONMENT=production or any non-local
 MongoDB (Atlas) unless --allow-production is given. Pair that with --media r2 for the live site.
 
@@ -35,8 +43,12 @@ Usage (from apps/backend):
 import argparse
 import asyncio
 import base64
+import hashlib
+import os
 import random
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -44,7 +56,7 @@ from beanie import PydanticObjectId
 
 from app.core.config import get_settings
 from app.core.database import close_db, get_client, init_db
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.models import (
     Group,
     GroupTeam,
@@ -84,6 +96,11 @@ SHOWCASE_PASSWORD = DEMO_PASSWORD
 STARTERS = 7
 SQUAD_NUMBERS = [1, 3, 4, 5, 7, 8, 9, 10, 11, 14]  # ten outfield players plus the manager
 
+PASSWORD_ENV = "SHOWCASE_DEMO_PASSWORD"
+MIN_PASSWORD_LENGTH = 16
+PHOTOLESS_NUMBER = 14  # one squad member per tournament has no portrait, so the fallback avatar is on show
+LIVE_SLOT_SECONDS = 1800  # the re-anchored live minute changes every half hour
+
 ORGANIZERS = {
     "alex": ("alex.organizer", "Apex Football League"),
     "priya": ("priya.organizer", "Metro Premier Cup"),
@@ -110,6 +127,7 @@ class ShowcaseDef:
     live: str = "none"
     friendlies: int = 0
     extra_live: bool = False  # promote the upcoming friendly to a second live match
+    cancelled_friendly: bool = False  # add a friendly that was called off
     variant: int = 0
     index: int = 0
 
@@ -123,7 +141,8 @@ SHOWCASE = [
         name="Apex Champions Cup 2026", season="2026", owner="alex", kind="active", stage="semis",
         desc="8 clubs in 2 groups of 4. All four per group advance into a full Quarter-final, Semi-final and Final bracket.",
         subtitle="Apex Football League  -  Knockout stage", color="#10B981", groups=2, per=4, qualifiers=4,
-        fmt="quarters_semis_final", half=25, live="live", friendlies=2, extra_live=True, variant=0,
+        fmt="quarters_semis_final", half=25, live="live", friendlies=2, extra_live=True, cancelled_friendly=True,
+        variant=0,
         clubs=[
             ("Northgate Rovers", "NGR", "#DC2626", "#FBBF24"), ("Harborside United", "HBU", "#2563EB", "#FFFFFF"),
             ("Ironbridge Athletic", "IBA", "#0F766E", "#FDE68A"), ("Summit Strikers", "SMS", "#7C3AED", "#F59E0B"),
@@ -207,6 +226,59 @@ async def resolve_images(jobs: list[ImageJob], tournament_id: PydanticObjectId, 
     return urls
 
 
+def require_public_media_url(settings) -> None:
+    base = (settings.r2_public_base_url or "").strip()
+    if not base.startswith("https://"):
+        raise SystemExit("--media r2 needs R2_PUBLIC_BASE_URL set to the bucket's public https:// URL "
+                         "(otherwise the stored image URLs would be relative and broken).")
+
+
+def _head(url: str) -> tuple[int, str]:
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "matchgrid-showcase-seeder/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+
+
+async def verify_uploaded_urls(urls: list[str], sample: int = 12, head=_head, attempts: int = 3) -> list[str]:
+    """HEADs a deterministic sample of CDN URLs (always the first two: logo and banner). Returns the failures."""
+    picked = urls[:2] + random.Random(SEED).sample(urls[2:], min(sample, max(0, len(urls) - 2)))
+    failures = []
+    for url in picked:
+        reason = "unreachable"
+        for attempt in range(attempts):
+            try:
+                status, ctype = await asyncio.to_thread(head, url)
+            except Exception as exc:  # network error: retry, then report
+                reason = f"{type(exc).__name__}"
+            else:
+                if status == 200 and ctype.lower().startswith("image/"):
+                    reason = ""
+                    break
+                reason = f"HTTP {status} {ctype or 'no content-type'}"
+            await asyncio.sleep(1 + attempt)
+        if reason:
+            failures.append(f"{url} -> {reason}")
+    return failures
+
+
+def resolve_password(settings, env: dict | None = None) -> tuple[str, bool]:
+    """The demo accounts' password and whether it came from SHOWCASE_DEMO_PASSWORD."""
+    value = (env if env is not None else os.environ).get(PASSWORD_ENV, "").strip()
+    if value:
+        if len(value) < MIN_PASSWORD_LENGTH:
+            raise SystemExit(f"{PASSWORD_ENV} must be at least {MIN_PASSWORD_LENGTH} characters.")
+        if value == SHOWCASE_PASSWORD:
+            raise SystemExit(f"{PASSWORD_ENV} must not be the public default password.")
+        return value, True
+    if settings.environment == "production" or _is_remote_mongo(settings.mongo_uri):
+        raise SystemExit(f"Set {PASSWORD_ENV} (>= {MIN_PASSWORD_LENGTH} chars, e.g. `python -c \"import secrets;"
+                         f"print(secrets.token_urlsafe(24))\"`): the public default password is never used on a live database.")
+    return SHOWCASE_PASSWORD, False
+
+
 # ----------------------------------------------------------------------------------------------- builder
 
 
@@ -234,6 +306,11 @@ class ShowcaseSeeder(Seeder):
         self._build_groups(b, {"groups": d.groups, "per": d.per})
         self._build_group_fixtures(b)
         self._play(b)
+        if d.cancelled_friendly:
+            ids = list(b.teams)
+            b.matches.append(self._new_match(
+                b, stage="extra", label="Friendly", team1_id=ids[0], team2_id=ids[-1], status="cancelled",
+                notes="Cancelled: waterlogged pitch"))
         if d.extra_live:
             pending = next((m for m in b.matches if m.stage == "extra" and m.status == "upcoming"), None)
             if pending is not None:
@@ -267,8 +344,9 @@ class ShowcaseSeeder(Seeder):
                     dcl_id=f"DCL-{seq:03d}", player_code=f"PLY-{seq:03d}", name=pname, number=number,
                     is_manager=is_manager,
                 )
-                jobs.append(ImageJob(player, "photo_url", "photos",
-                                     art.portrait_png(number, primary, secondary, is_manager=is_manager), "image/png"))
+                if not (i == 1 and number == PHOTOLESS_NUMBER):
+                    jobs.append(ImageJob(player, "photo_url", "photos",
+                                         art.portrait_png(number, primary, secondary, is_manager=is_manager), "image/png"))
                 roster.append(player)
                 if not is_manager:
                     outfield.append(player)
@@ -338,11 +416,16 @@ async def reset_showcase(db) -> dict:
     return {"tournaments": len(tournaments), "users": len(users)}
 
 
-async def _ensure_user(username: str, role: UserRole, password_hash: str, **fields) -> tuple[User, bool]:
+async def _ensure_user(username: str, role: UserRole, password_hash: str, password: str | None = None,
+                       **fields) -> tuple[User, bool]:
+    """`password` (when given) re-keys an existing showcase account whose stored password differs."""
     user = await User.find_one(User.username == username)
     if user is not None:
         if user.role != role:
             raise SystemExit(f"Username {username!r} already exists with role {user.role.value}; refusing to touch it.")
+        if password is not None and not verify_password(password, user.password_hash):
+            user.password_hash = password_hash
+            await user.save()
         return user, False
     user = User(id=PydanticObjectId(), username=username, password_hash=password_hash, role=role,
                 email=f"{username}@example.com", **fields)
@@ -350,33 +433,95 @@ async def _ensure_user(username: str, role: UserRole, password_hash: str, **fiel
     return user, True
 
 
-async def _reanchor_live(db, now: datetime) -> int:
-    """Keeps the showcase's live matches live: moves each one's kick-off so it shows the same minute as when seeded."""
-    state = await db["demo_seed_state"].find_one({"_id": STATE_ID})
-    offsets: dict = (state or {}).get("live_offsets", {})
+def live_minute(match_id, duration: int, now: datetime) -> int:
+    """A stable-looking minute for the current half-hour slot, kept early in the match (10%-30% of its length)
+    so the clock has room to keep ticking until the next re-anchor without running past full time."""
+    lo, hi = max(3, round(duration * 0.1)), max(4, round(duration * 0.3))
+    slot = int(now.timestamp() // LIVE_SLOT_SECONDS)
+    digest = int(hashlib.sha256(f"{match_id}:{slot}".encode()).hexdigest(), 16)
+    return lo + digest % (hi - lo + 1)
+
+
+async def _showcase_owner_ids() -> list:
+    users = await User.find({"username": {"$in": [u for u, _ in ORGANIZERS.values()]}}).to_list()
+    return [u.id for u in users if u.role == UserRole.ORGANIZER]
+
+
+async def _reanchor_live(now: datetime) -> int:
+    """Keeps the showcase's live matches live: moves each kick-off so the clock reads a fresh early minute.
+    Touches only live, running (not half-time) matches of the showcase tournaments."""
+    tournaments = await Tournament.find({"slug": {"$in": [d.slug for d in SHOWCASE]},
+                                         "organizer_id": {"$in": await _showcase_owner_ids()}}).to_list()
     count = 0
-    for match_id, seconds in offsets.items():
-        m = await Match.get(PydanticObjectId(match_id))
-        if m is None or m.status != "live":
+    for m in await Match.find({"tournament_id": {"$in": [t.id for t in tournaments]}, "status": "live"}).to_list():
+        if m.is_half_time:
             continue
-        m.started_at = now - timedelta(seconds=seconds)
+        minutes = live_minute(m.id, m.duration_minutes or 50, now)
+        m.started_at = now - timedelta(minutes=minutes, seconds=hashlib.sha256(str(m.id).encode()).digest()[0] % 50)
         m.date, m.time = m.started_at.date().isoformat(), m.started_at.strftime("%H:%M")
+        m.updated_at = now
         await m.save()
         count += 1
     return count
 
 
-async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: bool = False) -> dict:
+async def handle_placeholder(settings, action: str, dry_run: bool) -> list[dict]:
+    """The migration-created default tournament ("MatchGrid"): removed or hidden only when provably empty."""
+    out = []
+    showcase_slugs = {d.slug for d in SHOWCASE}
+    superadmin_ids = {u.id for u in await User.find(User.role == UserRole.SUPER_ADMIN).to_list()}
+    for t in await Tournament.find(Tournament.name == settings.tournament_name).to_list():
+        if t.slug in showcase_slugs:
+            continue
+        row = dict(name=t.name, slug=t.slug, status=t.status, action="kept")
+        match_ids = [m.id for m in await Match.find(Match.tournament_id == t.id).to_list()]
+        played = await Match.find(Match.tournament_id == t.id, {"status": {"$in": ["live", "full_time"]}}).count()
+        events = await MatchEvent.find({"match_id": {"$in": match_ids}}).count() if match_ids else 0
+        empty = (await Team.find(Team.tournament_id == t.id).count() == 0
+                 and await Player.find(Player.tournament_id == t.id).count() == 0 and played == 0 and events == 0)
+        if t.organizer_id is not None and t.organizer_id not in superadmin_ids:
+            row["action"] = "kept (owned by an organizer)"
+        elif not empty:
+            row["action"] = "kept (has teams/players/results)"
+        elif action == "keep":
+            row["action"] = "kept (--placeholder keep)"
+        elif action == "delete":
+            row["action"] = "would delete" if dry_run else "deleted"
+            if not dry_run:
+                await purge_tournament(t)
+        elif t.status == "draft":
+            row["action"] = "already hidden (draft)"
+        else:
+            row["action"] = "would hide (draft)" if dry_run else "hidden (draft)"
+            if not dry_run:
+                t.status = "draft"
+                await t.save()
+        out.append(row)
+    return out
+
+
+async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: bool = False,
+                        password: str | None = None, placeholder: str = "delete", password_from_env: bool = False) -> dict:
     """Core of the seed; expects an initialised database (see `seed` for the guarded CLI wrapper)."""
     settings = get_settings()
     db = get_client()[settings.mongo_db_name]
     result: dict = {"database": settings.mongo_db_name, "media": media, "dry_run": dry_run}
     now = datetime.now(timezone.utc)
 
-    if media == "r2" and not settings.is_r2_configured:
-        raise SystemExit("--media r2 needs R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME set.")
+    if media == "r2":
+        if not settings.is_r2_configured:
+            raise SystemExit("--media r2 needs R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME set.")
+        require_public_media_url(settings)
 
     if dry_run:
+        if media == "r2":  # a read-only reachability/credentials check of the bucket
+            try:
+                await asyncio.to_thread(get_storage_service().s3_client.head_bucket, Bucket=settings.r2_bucket_name)
+            except Exception as exc:
+                raise SystemExit(f"R2 bucket {settings.r2_bucket_name!r} is not reachable with these credentials: "
+                                 f"{type(exc).__name__}") from exc
+            result["r2_bucket"] = f"{settings.r2_bucket_name} reachable; public base {settings.r2_public_base_url}"
+        result["placeholder"] = await handle_placeholder(settings, placeholder, dry_run=True)
         existing = {t.slug for t in await Tournament.find({"slug": {"$in": [d.slug for d in SHOWCASE]}}).to_list()}
         result["status"] = "dry-run"
         result["would_create"] = [d.name for d in SHOWCASE if d.slug not in existing or reset]
@@ -387,17 +532,20 @@ async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: boo
         result["removed"] = await reset_showcase(db)
 
     superadmin = await User.find_one(User.role == UserRole.SUPER_ADMIN)
-    password_hash = hash_password(SHOWCASE_PASSWORD)
+    password = password or SHOWCASE_PASSWORD
+    result["password_source"] = PASSWORD_ENV if password_from_env else "built-in local default"
+    password_hash = hash_password(password)
     owners: dict[str, User] = {}
     accounts = []
     for key, (username, org_name) in ORGANIZERS.items():
-        user, created = await _ensure_user(username, UserRole.ORGANIZER, password_hash, organization_name=org_name,
-                                           created_by=superadmin.id if superadmin else None)
+        user, created = await _ensure_user(username, UserRole.ORGANIZER, password_hash, password if password_from_env else None,
+                                           organization_name=org_name, created_by=superadmin.id if superadmin else None)
         owners[key] = user
         accounts.append(dict(role="ORGANIZER", username=username, organization=org_name, created=created))
     scorers: dict = {}
     for key, username in SCORERS.items():
-        user, created = await _ensure_user(username, UserRole.SCORER, password_hash, created_by=owners[key].id)
+        user, created = await _ensure_user(username, UserRole.SCORER, password_hash,
+                                           password if password_from_env else None, created_by=owners[key].id)
         scorers[owners[key].id] = [user]
         accounts.append(dict(role="SCORER", username=username, organization=ORGANIZERS[key][1], created=created))
     result["accounts"] = accounts
@@ -405,8 +553,6 @@ async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: boo
 
     rng = random.Random(SEED)
     seeder = ShowcaseSeeder(rng, now, superadmin, list(owners.values()), scorers)
-    state = await db["demo_seed_state"].find_one({"_id": STATE_ID}) or {"_id": STATE_ID}
-    live_offsets: dict = dict(state.get("live_offsets", {}))
     builds, tournaments_out = [], []
 
     for d in SHOWCASE:
@@ -422,7 +568,13 @@ async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: boo
 
         b, jobs = seeder.build_showcase(d, organizer)  # rng advances in a fixed order, so content is stable
         try:
-            await resolve_images(jobs, b.tournament.id, media)
+            urls = await resolve_images(jobs, b.tournament.id, media)
+            if media == "r2":
+                bad = await verify_uploaded_urls(urls)
+                if bad:
+                    raise SystemExit("Uploaded images are not publicly reachable; rolled back this tournament:\n  "
+                                     + "\n  ".join(bad))
+                result["images_verified"] = result.get("images_verified", 0) + 1  # tournaments whose CDN URLs answered
             await b.tournament.insert()
             await bulk_insert(Group, b.groups)
             await bulk_insert(Team, [c.team for c in b.teams.values()])
@@ -441,17 +593,15 @@ async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: boo
             if media == "r2":
                 await get_storage_service().delete_prefix(f"tournaments/{b.tournament.id}/")
             raise
-        for m in b.matches:
-            if m.status == "live":
-                live_offsets[str(m.id)] = int((now - m.started_at).total_seconds())
         builds.append(b)
         t = await Tournament.get(b.tournament.id)
         tournaments_out.append(dict(name=d.name, status=t.status, stage=t.stage, action="created"))
 
     await db["demo_seed_state"].replace_one(
-        {"_id": STATE_ID}, {"_id": STATE_ID, "seeded_at": now, "seed": SEED, "media": media, "live_offsets": live_offsets},
+        {"_id": STATE_ID}, {"_id": STATE_ID, "seeded_at": now, "seed": SEED, "media": media},
         upsert=True)
-    result["reanchored_live"] = await _reanchor_live(db, now)
+    result["reanchored_live"] = await _reanchor_live(now)
+    result["placeholder"] = await handle_placeholder(settings, placeholder, dry_run=False)
     result["problems"] = await verify(builds, random.Random(SEED)) if builds else []
 
     for row in tournaments_out:
@@ -471,21 +621,35 @@ async def seed_showcase(media: str = "inline", reset: bool = False, dry_run: boo
 
 
 async def seed(media: str = "inline", reset: bool = False, dry_run: bool = False, allow_test_db: bool = False,
-               allow_production: bool = False) -> dict:
+               allow_production: bool = False, reanchor_only: bool = False, placeholder: str = "delete") -> dict:
     settings = get_settings()
     if "test" in settings.mongo_db_name.lower() and not allow_test_db:
         raise SystemExit(f"Refusing to seed the test database {settings.mongo_db_name!r} (use --allow-test-db).")
     if (settings.environment == "production" or _is_remote_mongo(settings.mongo_uri)) and not allow_production:
         raise SystemExit("Refusing to seed: ENVIRONMENT=production or a non-local MongoDB (use --allow-production).")
+    password, from_env = ("", False) if reanchor_only else resolve_password(settings)
     await init_db()
     try:
-        return await seed_showcase(media, reset, dry_run)
+        if reanchor_only:
+            if await Tournament.find({"slug": {"$in": [d.slug for d in SHOWCASE]}}).count() == 0:
+                raise SystemExit("No showcase tournaments found: nothing to re-anchor (seed first).")
+            count = 0 if dry_run else await _reanchor_live(datetime.now(timezone.utc))
+            return {"database": settings.mongo_db_name, "media": "-", "dry_run": dry_run, "reanchor_only": True,
+                    "reanchored_live": count}
+        return await seed_showcase(media, reset, dry_run, password, placeholder, from_env)
     finally:
         await close_db()
 
 
 def print_summary(result: dict) -> None:
     print(f"Database: {result['database']}   media: {result['media']}")
+    if result.get("reanchor_only"):
+        print(f"Live clocks re-anchored: {result['reanchored_live']}{'  (dry run: nothing written)' if result.get('dry_run') else ''}")
+        return
+    if result.get("r2_bucket"):
+        print(f"R2: {result['r2_bucket']}")
+    for row in result.get("placeholder", []):
+        print(f"Default placeholder tournament {row['name']!r} (slug {row['slug']}, {row['status']}): {row['action']}")
     if result.get("dry_run"):
         print(f"Dry run - would create: {result['would_create']}; would skip: {result['would_skip']}")
         return
@@ -496,7 +660,12 @@ def print_summary(result: dict) -> None:
     for r in result["tournaments"]:
         print(f"  {r['name']:<30}{r['status']:<11}{r['stage']:<10}{r['teams']:>6}{r['players']:>9}{r['matches']:>9}"
               f"{r['live']:>6}{r['events']:>8}  {r['action']}{'  champion crowned' if r['champion'] else ''}")
-    print(f"\nLogins (every showcase account uses the password {SHOWCASE_PASSWORD!r})")
+    if result.get("images_verified"):
+        print(f"R2 images: HEAD-verified a sample for {result['images_verified']} tournament(s)")
+    if result["password_source"] == PASSWORD_ENV:
+        print(f"\nLogins (all four accounts use the password in ${PASSWORD_ENV}; it is not printed)")
+    else:
+        print(f"\nLogins (local default password {SHOWCASE_PASSWORD!r})")
     print(f"  {'role':<13}{'username':<18}{'organisation':<26}{'portal'}")
     print(f"  {'SUPER_ADMIN':<13}{(result['superadmin'] or '(none configured)'):<18}{'(your configured account)':<26}/superadmin")
     for a in result["accounts"]:
@@ -516,13 +685,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="inline: data URIs in MongoDB (default, touches no storage); r2: upload to Cloudflare R2")
     parser.add_argument("--reset-showcase", action="store_true", help="remove only the showcase accounts/tournaments, then rebuild")
     parser.add_argument("--dry-run", action="store_true", help="report what would be created; write nothing")
+    parser.add_argument("--reanchor-only", action="store_true",
+                        help="only re-anchor the live matches' clocks (no seeding, no R2); for a scheduler")
+    parser.add_argument("--placeholder", choices=("delete", "hide", "keep"), default="delete",
+                        help="the empty migration-created default tournament: delete (default), hide (draft) or keep")
     parser.add_argument("--allow-test-db", action="store_true")
     parser.add_argument("--allow-production", action="store_true",
                         help="required for ENVIRONMENT=production or any non-local MongoDB (Atlas)")
 
 
 def run_cli(args: argparse.Namespace) -> None:
-    print_summary(asyncio.run(seed(args.media, args.reset_showcase, args.dry_run, args.allow_test_db, args.allow_production)))
+    print_summary(asyncio.run(seed(
+        args.media, args.reset_showcase, args.dry_run, args.allow_test_db, args.allow_production,
+        getattr(args, "reanchor_only", False), getattr(args, "placeholder", "delete"))))
 
 
 def main() -> None:

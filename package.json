@@ -14,6 +14,7 @@
     "dev": "bun run db:up && concurrently --kill-others -n \"backend,frontend\" -c \"cyan,magenta\" \"bun run dev:backend\" \"bun run dev:frontend\"",
     "seed:demo": "cd apps/backend && ./.venv/bin/python -m app.scripts.seed_realistic_demo",
     "seed:showcase": "cd apps/backend && ./.venv/bin/python -m app.scripts.seed_showcase",
+    "seed:reanchor": "cd apps/backend && ./.venv/bin/python -m app.scripts.seed_showcase --reanchor-only",
     "test:backend": "cd apps/backend && ./.venv/bin/pytest -v",
     "test:frontend": "bun --filter frontend test",
     "test:e2e": "bunx playwright test",
