@@ -152,6 +152,22 @@ test.describe('MatchGrid Phase 5: Public Two-Tier UI, Tournament Hub & Visual Br
       };
       await assertMenuOnTop();
 
+      // Menu surface is fully opaque (no bleed-through) and stacks above the sub-nav
+      await expect(switcherMenu).toHaveCSS('opacity', '1');
+      const bg = await switcherMenu.evaluate((el) => getComputedStyle(el).backgroundColor);
+      const alpha = bg.startsWith('rgba') ? parseFloat(bg.split(',')[3]) : 1;
+      expect(alpha).toBe(1);
+      const z = await page.evaluate(() => {
+        const zi = (sel: string) => {
+          // z-index of the topmost positioned ancestor that forms the stacking context
+          let el = document.querySelector(sel) as HTMLElement | null;
+          while (el && getComputedStyle(el).zIndex === 'auto') el = el.parentElement;
+          return el ? parseInt(getComputedStyle(el).zIndex, 10) : 0;
+        };
+        return { header: zi('header .tournament-switcher'), sub: zi('.tournament-subnav-container') };
+      });
+      expect(z.header).toBeGreaterThan(z.sub);
+
       // Same check at mobile width
       await page.setViewportSize({ width: 375, height: 800 });
       if (!(await switcherMenu.isVisible())) await switcherBtn.click();

@@ -1426,8 +1426,8 @@ tr.qualify-spot td:first-child {
   left: 0;
   min-width: 280px;
   max-width: 340px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
   z-index: 1000;
