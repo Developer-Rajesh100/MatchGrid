@@ -140,7 +140,7 @@ table td.num,
 .brand-nav {
   position: sticky;
   top: 0;
-  z-index: 60;
+  z-index: 95; /* above .tournament-subnav-container (90), below modals (100) */
   background: rgba(11, 15, 20, 0.92);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);

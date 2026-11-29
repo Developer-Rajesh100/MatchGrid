@@ -132,6 +132,35 @@ test.describe('MatchGrid Phase 5: Public Two-Tier UI, Tournament Hub & Visual Br
       await expect(switcherMenu).toBeVisible();
       await expect(switcherMenu.getByRole('option', { name: new RegExp(`Conference League ${suffix}`) })).toBeVisible();
 
+      // Regression: open dropdown must float above the sticky TournamentSubNav
+      // (hit-testing on the "All Hub" link and first item must land inside the menu).
+      const assertMenuOnTop = async () => {
+        const result = await page.evaluate(() => {
+          const menu = document.querySelector('.tournament-switcher-menu');
+          const targets = [
+            menu?.querySelector('.switcher-hub-link'),
+            menu?.querySelector('.switcher-item'),
+          ];
+          return targets.map((el) => {
+            if (!el || !menu) return false;
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!hit && menu.contains(hit);
+          });
+        });
+        expect(result).toEqual([true, true]);
+      };
+      await assertMenuOnTop();
+
+      // Same check at mobile width
+      await page.setViewportSize({ width: 375, height: 800 });
+      if (!(await switcherMenu.isVisible())) await switcherBtn.click();
+      await expect(switcherMenu).toBeVisible();
+      await assertMenuOnTop();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      if (!(await switcherMenu.isVisible())) await switcherBtn.click();
+      await expect(switcherMenu).toBeVisible();
+
       // Switch to Tournament B (Conference League)
       await switcherMenu.getByRole('option', { name: new RegExp(`Conference League ${suffix}`) }).click();
       await expect(page).toHaveURL(new RegExp(`/t/conf-${suffix}`));
